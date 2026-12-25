@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Anarchmedia</title>
+<style>
+:root{--bg:#fff;--fg:#14171f;--mute:#667;--card:#eef0f5;--line:#dde0e8;--acc:#3d46d8;--on:#fff;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#12141b;--fg:#eef0f6;--mute:#9aa0b4;--card:#1f2330;--line:#2c3142;--acc:#8c94ff;--on:#12141b;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#12141b;--fg:#eef0f6;--mute:#9aa0b4;--card:#1f2330;--line:#2c3142;--acc:#8c94ff;--on:#12141b;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.35 -apple-system,system-ui,sans-serif}
+main{max-width:620px;margin:auto;padding:16px 14px 190px}
+h1{font-size:1.5rem;margin:4px 0 14px}
+button,input,select,label.btn{font:inherit;color:inherit;border:0;border-radius:20px;background:var(--card);padding:9px 14px;min-height:40px}
+.primary,label.btn{background:var(--acc);color:var(--on);font-weight:600;display:inline-block}
+.bar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+input[type=text]{flex:1;min-width:0}
+.row{display:flex;align-items:center;gap:12px;padding:8px 0}
+.thumb{flex:none;width:88px;height:54px;border-radius:10px;background:var(--card);display:grid;place-items:center;font-size:1.3rem;color:var(--acc)}
+.name{flex:1;min-width:0;text-align:left;background:none;border-radius:0;padding:0;overflow-wrap:anywhere}
+.name small{display:block;color:var(--mute)}
+.on .name{color:var(--acc);font-weight:600}
+.row select{width:44px;padding:0 10px;appearance:none;-webkit-appearance:none;text-align:center}
+footer{position:fixed;left:0;right:0;bottom:0;background:var(--bg);border-top:1px solid var(--line);padding:8px 12px calc(8px + env(safe-area-inset-bottom,0px))}
+footer>*{max-width:600px;margin:auto}
+#now{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ctl{display:flex;align-items:center;gap:6px;margin-top:4px;margin-bottom:6px}
+#seek{flex:1;min-width:0;accent-color:var(--acc)}
+nav{display:flex;gap:8px}
+nav button{flex:1}
+nav .on{background:var(--fg);color:var(--bg)}
+#au{display:none;width:100%;max-height:32vh;background:#000;margin-bottom:6px}
+body.vid #au{display:block}
+#close{display:none;margin-left:auto;margin-right:0;margin-bottom:6px}
+body.vid #close{display:block}
+body.vid main{padding-bottom:calc(250px + 32vh)}
+</style>
+</head>
+<body>
+<main id="view">Loading your music…</main>
+<footer>
+<button id="close">✕ Close video</button>
+<video id="au" playsinline controls></video>
+<div id="now">Nothing playing</div>
+<div class="ctl"><button id="prev" aria-label="Previous">⏮</button><button id="play" class="primary" aria-label="Play or pause">▶</button><button id="next" aria-label="Next">⏭</button><input id="seek" type="range" min="0" max="100" value="0" aria-label="Position"><button id="shuf" aria-pressed="false" aria-label="Shuffle">🔀</button></div>
+<nav><button data-tab="songs">Songs</button><button data-tab="videos">Videos</button><button data-tab="folders">Folders</button><button data-tab="lists">Playlists</button></nav>
+</footer>
+<script>
+const $=s=>document.querySelector(s),au=$('#au'),view=$('#view');
+let db,songs=[],st={folders:[],lists:[]},tab='songs',open=null,queue=[],cur=null,url,shuffle=false,note='',armed=false;
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function write(store,fn){return new Promise((ok,no)=>{if(!db)return no();const t=db.transaction(store,'readwrite');fn(t.objectStore(store));t.oncomplete=ok;t.onerror=t.onabort=no})}
+const fail=()=>{note='Couldn’t save on this device. Changes will be lost when you close the page.';render()};
+const save=()=>write('meta',s=>s.put(st,'state')).catch(fail);
+const get=r=>new Promise((ok,no)=>{r.onsuccess=()=>ok(r.result);r.onerror=no});
+async function init(){
+ try{
+  const r=indexedDB.open('Anamedia',1);
+  r.onupgradeneeded=()=>{r.result.createObjectStore('songs',{keyPath:'id'});r.result.createObjectStore('meta')};
+  db=await get(r);
+  songs=await get(db.transaction('songs').objectStore('songs').getAll());
+  st=await get(db.transaction('meta').objectStore('meta').get('state'))||st;
+ }catch(e){note='Storage is unavailable here, so music will only stay until you close the page.'}
+ render();
+}
+const isV=()=>tab==='videos';
+const folders=v=>st.folders.filter(f=>!!f.video===v);
+const songRow=s=>`<div class="row ${s.id===cur?'on':''}" data-row="${s.id}"><div class="thumb">${s.video?'🎬':'♪'}</div><button class="name" data-play="${s.id}">${esc(s.name)}<small>${esc(st.folders.find(f=>f.id===s.folder)?.name||'No folder')}</small></button>
+<select data-menu="${s.id}" aria-label="Options"><option value="">⋮</option>
+${s.video?'':`<optgroup label="Add to playlist">${st.lists.map(l=>`<option value="l:${l.id}">${esc(l.name)}</option>`).join('')}</optgroup>`}
+<optgroup label="Move to folder"><option value="f:">No folder</option>${folders(!!s.video).map(f=>`<option value="f:${f.id}">${esc(f.name)}</option>`).join('')}</optgroup>
+${tab==='lists'?'<option value="out">Remove from this playlist</option>':''}<option value="del">Delete</option></select></div>`;
+const fileBtn=()=>`<label class="btn">Add ${isV()?'MP4s':'MP3s'}<input data-imp="files" type="file" accept="${isV()?'video/mp4,.mp4,.m4v':'audio/*,.mp3'}" multiple hidden></label>`;
+const dirBtn=t=>`<label class="btn">${t}<input data-imp="dir" type="file" webkitdirectory multiple hidden></label>`;
+const inOpen=()=>tab==='songs'?songs.filter(s=>!s.video):isV()?songs.filter(s=>s.video&&(s.folder||'')===(open||'')):tab==='folders'?songs.filter(s=>s.folder===open):(st.lists.find(l=>l.id===open)?.ids||[]).map(i=>songs.find(s=>s.id===i)).filter(Boolean);
+function render(){
+ document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.tab===tab));
+ const lists=tab==='lists',group=lists?st.lists:folders(isV()),word=lists?'playlist':'folder';
+ const item=group.find(g=>g.id===open),top=tab!=='songs'&&!item;
+ let h=(note?`<p role="alert">${note}</p>`:'')+`<h1>${item?esc(item.name):{songs:'Songs',videos:'Videos',folders:'Music folders',lists:'Playlists'}[tab]}</h1>`;
+ if(top){
+  h+=`<div class="bar"><input type="text" id="new" placeholder="New ${word} name" aria-label="New ${word} name"><button class="primary" data-act="new">Create</button></div><div class="bar">${dirBtn(lists?'Import folder as playlist':'Import folder')}${isV()?fileBtn():''}${lists?'<button data-act="backup">Back up</button><label class="btn">Restore<input data-restore type="file" accept=".txt,.json" hidden></label>':''}</div>`;
+  h+=group.map(g=>{const n=lists?g.ids.length:songs.filter(s=>s.folder===g.id).length;return`<div class="row"><div class="thumb">${lists?'▶':'📁'}</div><button class="name" data-open="${g.id}">${esc(g.name)}<small>${n} item${n===1?'':'s'}</small></button></div>`}).join('')||`<p>No ${word}s yet.</p>`;
+  if(isV())h+=inOpen().map(songRow).join('');
+ }else{
+  h+='<div class="bar">'+(item?'<button data-act="back">Back</button>':'')+'<button class="primary" data-act="all">Play all</button>'+(lists?'':fileBtn())+(item?`<button data-act="rename">Rename</button><button data-act="remove">Delete ${word}</button>`:'')+'</div>';
+  if(lists&&folders(false).length)h+=`<div class="bar"><select id="addf" aria-label="Add a whole folder"><option value="">Add a whole folder…</option>${folders(false).map(f=>`<option value="${f.id}">${esc(f.name)}</option>`).join('')}</select></div>`;
+  h+=inOpen().map(songRow).join('')||'<p>Nothing here yet.</p>';
+ }
+ view.innerHTML=h;armed=false;
+}
+const mark=()=>view.querySelectorAll('[data-row]').forEach(r=>r.classList.toggle('on',r.dataset.row===cur));
+async function importFiles(input){
+ const video=isV(),dir=input.dataset.imp==='dir',all=[...input.files];
+ const good=all.filter(f=>(video?/\.(mp4|m4v)$/i:/\.(mp3|m4a|aac|wav)$/i).test(f.name));
+ const skipped=all.length-good.length;
+ note=skipped?`Skipped ${skipped} file${skipped===1?'':'s'} that ${skipped===1?'isn’t':'aren’t'} ${video?'MP4':'audio'}.`:'';
+ if(!good.length){render();return}
+ let folder=open&&tab!=='lists'?open:'',name;
+ if(dir){
+  name=good[0].webkitRelativePath?.split('/')[0]||'Imported folder';
+  let f=folders(video).find(x=>x.name===name);
+  if(!f){f={id:uid(),name,video};st.folders.push(f)}
+  folder=f.id;
+ }
+ const ids=[];
+ for(const f of good){
+  const title=f.name.replace(/\.[^.]+$/,'');
+  let x=dir&&songs.find(o=>o.folder===folder&&o.name===title);
+  if(!x){x={id:uid(),name:title,folder,video,blob:f};songs.push(x);await write('songs',o=>o.put(x)).catch(()=>{note='Some files couldn’t be saved. Your phone may be low on space.'})}
+  ids.push(x.id);
+ }
+ if(dir&&tab==='lists'){
+  let l=st.lists.find(x=>x.name===name);
+  if(!l){l={id:uid(),name,ids:[]};st.lists.push(l)}
+  l.ids=[...new Set([...l.ids,...ids])];
+ }
+ await save();navigator.storage?.persist?.();render();
+}
+async function backup(){
+ const ref=s=>({name:s.name,video:!!s.video});
+ const data={app:'Anamedia',folders:st.folders.map(f=>({name:f.name,video:!!f.video,items:songs.filter(s=>s.folder===f.id).map(ref)})),lists:st.lists.map(l=>({name:l.name,items:l.ids.map(i=>songs.find(s=>s.id===i)).filter(Boolean).map(ref)}))};
+ const file=new File([JSON.stringify(data)],'anamedia-backup.txt',{type:'text/plain'});
+ if(navigator.canShare?.({files:[file]})){try{await navigator.share({files:[file]});return}catch(e){if(e.name==='AbortError')return}}
+ const a=document.createElement('a');a.href=URL.createObjectURL(file);a.download=file.name;a.click();
+}
+async function restore(file){
+ if(!file)return;
+ try{
+  const data=JSON.parse(await file.text());
+  if(data.app!=='Anamedia')throw 0;
+  const missing=new Set(),moved=new Set();
+  const find=r=>{const x=songs.find(s=>s.name===r.name&&!!s.video===r.video);if(!x)missing.add(r.video+r.name);return x};
+  for(const b of data.folders){
+   let f=st.folders.find(x=>x.name===b.name&&!!x.video===b.video);
+   if(!f){f={id:uid(),name:b.name,video:b.video};st.folders.push(f)}
+   for(const r of b.items){const x=find(r);if(x){x.folder=f.id;moved.add(x)}}
+  }
+  for(const b of data.lists){
+   let l=st.lists.find(x=>x.name===b.name);
+   if(!l){l={id:uid(),name:b.name,ids:[]};st.lists.push(l)}
+   l.ids=[...new Set([...l.ids,...b.items.map(find).filter(Boolean).map(x=>x.id)])];
+  }
+  note=missing.size?`Restored. ${missing.size} file(s) aren’t imported yet: add them, then restore again.`:'Restored.';
+  for(const x of moved)await write('songs',o=>o.put(x)).catch(fail);
+  await save();
+ }catch(e){note='That file isn’t an Anarchmedia backup.'}
+ render();
+}
+function play(id){
+ const s=songs.find(x=>x.id===id);if(!s)return;
+ cur=id;if(url)URL.revokeObjectURL(url);
+ document.body.classList.toggle('vid',!!s.video);
+ au.src=url=URL.createObjectURL(s.blob);au.play().catch(()=>{});
+ $('#now').textContent=s.name;
+ if('mediaSession'in navigator)navigator.mediaSession.metadata=new MediaMetadata({title:s.name});
+ mark();
+}
+function step(d){
+ if(!queue.length)return;
+ let i=queue.indexOf(cur)+d;
+ if(shuffle&&queue.length>1){do i=Math.floor(Math.random()*queue.length);while(queue[i]===cur)}
+ play(queue[(i+queue.length)%queue.length]);
+}
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button');if(!b)return;const d=b.dataset;
+ if(d.tab){tab=d.tab;open=null;note='';render()}
+ else if(d.open){open=d.open;render()}
+ else if(d.play){queue=inOpen().map(s=>s.id);play(d.play)}
+ else if(d.act==='back'){open=null;render()}
+ else if(d.act==='all'){queue=inOpen().map(s=>s.id);if(queue.length)play(shuffle?queue[Math.floor(Math.random()*queue.length)]:queue[0])}
+ else if(d.act==='backup')backup();
+ else if(d.act==='rename'){
+  const g=(tab==='lists'?st.lists:st.folders).find(x=>x.id===open);
+  b.parentElement.innerHTML='<input type="text" id="ren" aria-label="New name"><button class="primary" data-act="saverename">Save name</button><button data-act="cancel">Cancel</button>';
+  $('#ren').value=g.name;$('#ren').focus();
+ }
+ else if(d.act==='cancel')render();
+ else if(d.act==='saverename'){
+  const all=tab==='lists'?st.lists:folders(isV()),g=all.find(x=>x.id===open),n=$('#ren').value.trim();
+  if(!n)return;
+  if(all.some(x=>x!==g&&x.name===n))note='That name is already used.';else{g.name=n;note='';save()}
+  render();
+ }
+ else if(d.act==='new'){const n=$('#new').value.trim();if(!n)return;if(tab==='lists')st.lists.push({id:uid(),name:n,ids:[]});else st.folders.push({id:uid(),name:n,video:isV()});save();render()}
+ else if(d.act==='remove'){
+  if(!armed){armed=true;b.textContent='Tap again to delete';return}
+  if(tab!=='lists'){songs.filter(s=>s.folder===open).forEach(s=>{s.folder='';write('songs',o=>o.put(s)).catch(fail)});st.folders=st.folders.filter(f=>f.id!==open)}
+  else st.lists=st.lists.filter(l=>l.id!==open);
+  open=null;save();render()}
+});
+document.addEventListener('change',async e=>{
+ const t=e.target;
+ if(t.dataset.restore!==undefined){
+  await restore(t.files[0]);
+ }else if(t.dataset.imp){
+  await importFiles(t);
+ }else if(t.id==='addf'){
+  const l=st.lists.find(x=>x.id===open);
+  songs.filter(s=>s.folder===t.value&&!l.ids.includes(s.id)).forEach(s=>l.ids.push(s.id));save();render();
+ }else if(t.dataset.menu){
+  const id=t.dataset.menu,v=t.value,s=songs.find(x=>x.id===id);
+  if(v.startsWith('l:')){const l=st.lists.find(x=>x.id===v.slice(2));if(!l.ids.includes(id))l.ids.push(id);save()}
+  else if(v.startsWith('f:')){s.folder=v.slice(2);write('songs',o=>o.put(s)).catch(fail)}
+  else if(v==='out'){const l=st.lists.find(x=>x.id===open);l.ids=l.ids.filter(i=>i!==id);save()}
+  else if(v==='del'){songs=songs.filter(x=>x.id!==id);st.lists.forEach(l=>l.ids=l.ids.filter(i=>i!==id));write('songs',o=>o.delete(id)).catch(fail);save()}
+  render();
+ }
+});
+$('#play').onclick=()=>{if(!cur){queue=songs.filter(s=>!s.video).map(s=>s.id);step(1)}else au.paused?au.play():au.pause()};
+$('#close').onclick=()=>{
+ au.pause();au.removeAttribute('src');au.load();
+ if(url)URL.revokeObjectURL(url);
+ url=cur=null;queue=[];
+ document.body.classList.remove('vid');
+ $('#now').textContent='Nothing playing';$('#seek').value=0;
+ if('mediaSession'in navigator)navigator.mediaSession.metadata=null;
+ mark();
+};
+$('#prev').onclick=()=>step(-1);$('#next').onclick=()=>step(1);
+$('#shuf').onclick=e=>{shuffle=!shuffle;e.currentTarget.setAttribute('aria-pressed',shuffle);e.currentTarget.className=shuffle?'primary':''};
+au.onplay=()=>$('#play').textContent='⏸';au.onpause=()=>$('#play').textContent='▶';
+au.onended=()=>step(1);
+au.ontimeupdate=()=>$('#seek').value=au.duration?au.currentTime/au.duration*100:0;
+$('#seek').oninput=e=>{if(au.duration)au.currentTime=e.target.value/100*au.duration};
+if('mediaSession'in navigator){const m=navigator.mediaSession;m.setActionHandler('previoustrack',()=>step(-1));m.setActionHandler('nexttrack',()=>step(1))}
+init();
+try{navigator.serviceWorker?.register('sw.js').catch(()=>{})}catch(e){}
+</script>
+</body>
+</html>
